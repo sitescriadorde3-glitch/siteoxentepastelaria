@@ -234,6 +234,7 @@ html{scrollbar-color:var(--line) var(--bg)}
 .deliv fieldset{border:0;margin:0;padding:0;min-inline-size:0}
 .deliv legend,.deliv label.t{display:block;padding:0;margin-bottom:6px;font-weight:800;font-size:.95rem}
 .deliv label.t small{font-weight:600;color:#5C3A22}
+.opts2.three{grid-template-columns:repeat(3,minmax(0,1fr))}
 .opts2{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px}
 .opt{position:relative;cursor:pointer}
 .opt input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
@@ -731,7 +732,13 @@ function cartMessage(list, o) {
     const p = placeOf(o), r = regionOf(o);
     t += 'Entrega: ' + p.name + (r ? ' – ' + r.name : '') + '\n';
   } else t += 'Retirada no estabelecimento\n';
-  t += 'Frete: ' + brl(sh.fee) + '\n*TOTAL: ' + brl(c.total + sh.fee) + '*';
+  const total = c.total + sh.fee;
+  t += 'Frete: ' + brl(sh.fee) + '\n*TOTAL: ' + brl(total) + '*';
+  t += '\n\n*FORMA DE PAGAMENTO:*\n\n' + PAYMENTS.find(x => x.id === o.pay).name;
+  if (o.pay === 'dinheiro') {
+    if (o.change === 'sim') { const v = parseMoney(o.changeFor); t += '\nTroco para: ' + brl(v) + ' (troco de ' + brl(v - total) + ')'; }
+    else t += '\nNão precisa de troco';
+  }
   if (o.mode === 'entrega') {
     const p = placeOf(o);
     t += '\n\n*DADOS PARA ENTREGA:*\n\nNome: ' + clean(o.name) + '\nEndereço: ' + clean(o.street) + '\nNúmero: ' + clean(o.number);
@@ -744,8 +751,18 @@ function cartMessage(list, o) {
 
 /* ============ 4b. ENTREGA, FRETE E VALIDAÇÃO ============ */
 const ORDER_KEY = 'oxente-order-v2';
+const PAYMENTS = [{ id: 'pix', name: 'Pix' }, { id: 'cartao', name: 'Cartão' }, { id: 'dinheiro', name: 'Dinheiro' }];
+/* "50", "50,00", "1.000,50" → centavos (ou NaN) */
+function parseMoney(v) {
+  let t = String(v || '').replace(/[^\d.,]/g, '');
+  if (!t) return NaN;
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  else if ((t.match(/\./g) || []).length > 1 || /^\d{1,3}\.\d{3}$/.test(t)) t = t.replace(/\./g, '');
+  const n = parseFloat(t);
+  return isFinite(n) ? Math.round(n * 100) : NaN;
+}
 const PLACES = BUSINESS.delivery.places;
-let order = { mode: '', place: '', region: '', name: '', street: '', number: '', condo: '', ref: '' };
+let order = { mode: '', place: '', region: '', name: '', street: '', number: '', condo: '', ref: '', pay: '', change: '', changeFor: '' };
 let attempted = false;
 try {
   const o = JSON.parse(localStorage.getItem(ORDER_KEY) || '{}');
@@ -754,6 +771,7 @@ try {
     const p = PLACES.find(x => x.id === o.place);
     if (p) { order.place = p.id; if (p.regions && p.regions.some(r => r.id === o.region)) order.region = o.region; }
     ['name', 'street', 'number', 'condo', 'ref'].forEach(k => { if (typeof o[k] === 'string') order[k] = o[k].slice(0, 100); });
+    if (PAYMENTS.some(x => x.id === o.pay)) order.pay = o.pay;
   }
 } catch (_) {}
 const saveOrder = () => { try { localStorage.setItem(ORDER_KEY, JSON.stringify(order)); } catch (_) {} };
@@ -767,7 +785,7 @@ function shipping(o) {
   if (p.regions) { const r = regionOf(o); return r ? { fee: r.fee, known: true } : { fee: 0, known: false }; }
   return { fee: p.fee, known: true };
 }
-function missing(o) {
+function missing(o, total) {
   const m = [];
   if (!o.mode) return [['mode', 'como receber']];
   if (o.mode === 'entrega') {
@@ -778,6 +796,11 @@ function missing(o) {
     if (!clean(o.name)) m.push(['name', 'seu nome']);
     if (!clean(o.street)) m.push(['street', 'endereço']);
     if (!clean(o.number)) m.push(['number', 'número']);
+  }
+  if (!o.pay) m.push(['pay', 'forma de pagamento']);
+  else if (o.pay === 'dinheiro') {
+    if (!o.change) m.push(['change', 'se precisa de troco']);
+    else if (o.change === 'sim') { const v = parseMoney(o.changeFor); if (!(v > total)) m.push(['changeFor', 'valor do troco']); }
   }
   return m;
 }
@@ -796,12 +819,19 @@ function deliveryHTML(i) {
       text('street', 'Endereço ou nome da rua', 'maxlength="80" autocomplete="address-line1" aria-required="true" enterkeyhint="next"', 'Informe o endereço ou a rua.') +
       text('number', 'Número ou identificação do imóvel', 'maxlength="30" autocomplete="off" aria-required="true" enterkeyhint="next"', 'Informe o número ou a identificação (ex.: casa 12, bloco B).') +
       text('ref', 'Ponto de referência <small>(opcional)</small>', 'maxlength="100" autocomplete="off" enterkeyhint="done"', '') +
+    '</div>' +
+    '<div data-show="pagamento" hidden>' +
+      '<fieldset class="fld" data-fld="pay"><legend>Forma de pagamento</legend><div class="opts2 three">' + PAYMENTS.map(x => radio('pay', x.id, x.name)).join('') + '</div><p class="err">Escolha a forma de pagamento.</p></fieldset>' +
+      '<div data-show="dinheiro" hidden>' +
+        '<fieldset class="fld" data-fld="change"><legend>Precisa de troco?</legend><div class="opts2">' + radio('change', 'nao', 'Não precisa') + radio('change', 'sim', 'Preciso de troco') + '</div><p class="err">Informe se precisa de troco.</p></fieldset>' +
+        '<div data-show="troco" hidden>' + text('changeFor', 'Troco para quanto?', 'inputmode="decimal" maxlength="12" placeholder="Ex.: 50,00" autocomplete="off" aria-required="true" enterkeyhint="done"', 'Informe o valor.') + '</div>' +
+      '</div>' +
     '</div></div>';
 }
 $$('[data-cmd-delivery]').forEach((d, i) => { d.innerHTML = deliveryHTML(i); });
 
 function renderOrder() {
-  const n = cartCount(), m = missing(order), sh = shipping(order), c = calc(cart);
+  const n = cartCount(), sh = shipping(order), c = calc(cart), total = c.total + sh.fee, m = missing(order, total);
   const ok = n > 0 && m.length === 0;
   const p = placeOf(order);
   const ent = order.mode === 'entrega', bana = ent && !!(p && p.regions), cond = ent && !!(p && p.condo);
@@ -815,6 +845,10 @@ function renderOrder() {
   $$('[data-show="bananeiras"]').forEach(el => { el.hidden = !bana; });
   $$('[data-show="condominios"]').forEach(el => { el.hidden = !cond; });
   $$('[data-show="retirada"]').forEach(el => { el.hidden = order.mode !== 'retirada'; });
+  $$('[data-show="pagamento"]').forEach(el => { el.hidden = !order.mode; });
+  $$('[data-show="dinheiro"]').forEach(el => { el.hidden = !order.mode || order.pay !== 'dinheiro'; });
+  $$('[data-show="troco"]').forEach(el => { el.hidden = !order.mode || order.pay !== 'dinheiro' || order.change !== 'sim'; });
+  $$('[data-fld="changeFor"] .err').forEach(e => { e.textContent = clean(order.changeFor) ? 'O valor precisa ser maior que o total (' + brl(total) + ').' : 'Informe para quanto precisa de troco.'; });
   $$('[data-fld]').forEach(w => {
     const bad = attempted && m.some(x => x[0] === w.dataset.fld);
     w.classList.toggle('bad', bad);
@@ -825,7 +859,7 @@ function renderOrder() {
   $$('[data-cmd-sub]').forEach(x => { x.textContent = brl(c.total); });
   $$('[data-cmd-feelbl]').forEach(x => { x.textContent = order.mode === 'retirada' ? 'Frete (retirada)' : 'Frete'; });
   $$('[data-cmd-fee]').forEach(x => { x.textContent = sh.known ? brl(sh.fee) : (bana ? 'escolha a região' : 'a definir'); });
-  $$('[data-cmd-total]').forEach(x => { x.textContent = brl(c.total + sh.fee); });
+  $$('[data-cmd-total]').forEach(x => { x.textContent = brl(total); });
   $$('[data-cmd-hint]').forEach(h => {
     const txt = n === 0 || ok ? '' : (order.mode ? 'Para enviar, falta: ' + m.map(x => x[1]).join(', ') + '.' : 'Escolha entrega ou retirada para enviar.');
     h.textContent = txt; h.hidden = !txt;
